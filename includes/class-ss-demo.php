@@ -82,7 +82,7 @@ class MFSD_SS_Demo {
         if (!$wpdb->get_var("SHOW TABLES LIKE '{$tbl}'")) return ['available' => false];
 
         $result = $wpdb->get_row($wpdb->prepare(
-            "SELECT mbti_type, disc_primary FROM {$tbl}
+            "SELECT mbti_type FROM {$tbl}
              WHERE user_id = %d AND test_type = 'COMBINED' AND mbti_type IS NOT NULL
              ORDER BY id DESC LIMIT 1",
             $student_user_id
@@ -90,12 +90,9 @@ class MFSD_SS_Demo {
 
         if (empty($result['mbti_type'])) return ['available' => false];
 
-        return [
-            'available'    => true,
-            'mbti_type'    => $result['mbti_type'],
-            'disc_primary' => $result['disc_primary'] ?? '',
-            'label'        => self::mbti_label($result['mbti_type']),
-        ];
+        // 5.7.0: availability only. The character reaches Steve through SteveGPT Content aware (name and family,
+        // never the code); the code and DISC never go into a prompt from here.
+        return ['available' => true];
     }
 
     // =========================================================================
@@ -131,7 +128,6 @@ class MFSD_SS_Demo {
     ): string {
         $lens = self::fetch_lens_data($student_user_id);
         $wa   = self::fetch_word_assoc_data($student_user_id);
-        $pers = self::fetch_personality_data($student_user_id);
 
         $library     = self::get_strengths_library();
         $library_csv = implode(', ', array_column($library, 'strength_text'));
@@ -157,9 +153,7 @@ class MFSD_SS_Demo {
             $p .= "WORD ASSOCIATION (student's fastest responses):\n{$wa['top']}\n\n";
         }
 
-        if ($pers['available']) {
-            $p .= "PERSONALITY TYPE:\nType: {$pers['mbti_type']} — {$pers['label']}\n\n";
-        }
+        // 5.7.0: no personality line here: Content aware supplies the Who Am I character (name and family).
 
         $p .= "Return a JSON array of exactly " . self::PICKS_COUNT . " picks using only strengths from the library above.\n";
         $p .= "You may overlap with up to 3 of the student's self-chosen strengths but must include at least 2 unique picks not already in their list.\n";
@@ -769,6 +763,7 @@ class MFSD_SS_Demo {
         ));
 
         $ctx  = "=== SUPER STRENGTHS DEMO — SESSION CONTEXT ===\n\n";
+        $ctx .= "The strengths in this session context are from this game. If the student context also lists Super Strengths, use these.\n\n";
         $ctx .= "Student: {$student_name} (age {$student_age})\n";
         $ctx .= "Student's self-chosen strengths: " . implode(', ', $self_strengths) . "\n\n";
 
@@ -781,10 +776,7 @@ class MFSD_SS_Demo {
             $ctx .= "\n";
         }
 
-        $pers = self::fetch_personality_data($student_uid);
-        if ($pers['available']) {
-            $ctx .= "Personality type: {$pers['mbti_type']} — {$pers['label']}\n\n";
-        }
+        // 5.7.0: the Who Am I character comes from Content aware, never the code.
 
         $wa = self::fetch_word_assoc_data($student_uid);
         if ($wa['available']) {
@@ -802,17 +794,4 @@ class MFSD_SS_Demo {
     // MBTI label lookup (local copy — avoids cross-plugin dependency)
     // =========================================================================
 
-    private static function mbti_label(string $type): string {
-        static $map = [
-            'ISTJ' => 'The Logistician', 'ISFJ' => 'The Defender',
-            'INFJ' => 'The Advocate',    'INTJ' => 'The Architect',
-            'ISTP' => 'The Virtuoso',    'ISFP' => 'The Adventurer',
-            'INFP' => 'The Mediator',    'INTP' => 'The Logician',
-            'ESTP' => 'The Entrepreneur','ESFP' => 'The Entertainer',
-            'ENFP' => 'The Campaigner',  'ENTP' => 'The Debater',
-            'ESTJ' => 'The Executive',   'ESFJ' => 'The Consul',
-            'ENFJ' => 'The Protagonist', 'ENTJ' => 'The Commander',
-        ];
-        return $map[$type] ?? $type;
-    }
 }

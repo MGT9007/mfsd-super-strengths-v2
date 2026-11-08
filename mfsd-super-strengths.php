@@ -2,13 +2,13 @@
 /**
  * Plugin Name: MFSD Super Strengths Cards
  * Description: Family card game — Extended (Phase A+B), Family Short (Phase A), or Memory mode.
- * Version: 5.6.0
+ * Version: 5.7.0
  * Author: MisterT9007
  */
 
 if (!defined('ABSPATH')) exit;
 
-define('MFSD_SS_VERSION', '5.6.0');
+define('MFSD_SS_VERSION', '5.7.0');
 define('MFSD_SS_PATH',    plugin_dir_path(__FILE__));
 define('MFSD_SS_URL',     plugin_dir_url(__FILE__));
 
@@ -209,13 +209,13 @@ final class MFSD_Super_Strengths {
             'plugin' => 'Super Strengths',
             'role'   => 'Student summary',
             'option' => 'mfsd_stevegpt_map_ss_student_summary',
-            'tokens' => ['student_name', 'student_age', 'student_self_strengths', 'family_voted_strengths', 'student_sees_parent_strengths', 'lens_context', 'personality_context', 'word_assoc_context'],
+            'tokens' => ['student_name', 'student_age', 'student_self_strengths', 'family_voted_strengths', 'student_sees_parent_strengths', 'lens_context', 'word_assoc_context'],
         ];
         $slots[] = [
             'plugin' => 'Super Strengths',
             'role'   => 'Parent summary',
             'option' => 'mfsd_stevegpt_map_ss_parent_summary',
-            'tokens' => ['parent_name', 'student_name', 'student_age', 'student_self_strengths', 'family_voted_strengths', 'student_sees_parent_strengths', 'personality_context', 'word_assoc_context'],
+            'tokens' => ['parent_name', 'student_name', 'student_age', 'student_self_strengths', 'family_voted_strengths', 'student_sees_parent_strengths', 'word_assoc_context'],
         ];
         $slots[] = [
             'plugin' => 'Super Strengths',
@@ -233,7 +233,7 @@ final class MFSD_Super_Strengths {
             'plugin' => 'Super Strengths',
             'role'   => 'Demo picker',
             'option' => 'mfsd_stevegpt_map_ss_demo_picker',
-            'tokens' => ['student_name', 'student_age', 'student_self_strengths', 'strengths_library', 'lens_agreements', 'lens_differences_count', 'lens_differences', 'lens_summary', 'word_assoc_top', 'personality_type', 'personality_label'],
+            'tokens' => ['student_name', 'student_age', 'student_self_strengths', 'strengths_library', 'lens_agreements', 'lens_differences_count', 'lens_differences', 'lens_summary', 'word_assoc_top'],
         ];
         $slots[] = [
             'plugin' => 'Super Strengths',
@@ -252,3 +252,97 @@ final class MFSD_Super_Strengths {
 }
 
 MFSD_Super_Strengths::instance();
+
+/**
+ * 5.7.0: a child's Super Strengths results, for other tasks and SteveGPT Content aware.
+ *
+ * Only once determined: the student's most recent COMPLETED game (family or demo). Returns null before that.
+ * Family picks are only cards that passed moderation (flagged = 0, approved = 1). Display names are not returned:
+ * family picks carry the picker's role only (data minimisation).
+ *
+ * @return array|null {
+ *   mode: 'family'|'demo', completed_at: string|null,
+ *   own: string[]                                  the 5 strengths the child chose for themselves,
+ *   family: array<int, array{role: string, strengths: string[]}>  each family member's picks about the child (empty in demo),
+ *   family_counts: array<string,int>               each family-picked strength => how many family members picked it,
+ *   shared: string[]                               strengths both the child and at least one family member chose
+ * }
+ */
+if (!function_exists('mfsd_ss_lower')) {
+    function mfsd_ss_lower(string $t): string {
+        return function_exists('mb_strtolower') ? mb_strtolower($t) : strtolower($t);
+    }
+}
+if (!function_exists('mfsd_get_super_strengths')) {
+    function mfsd_get_super_strengths(int $user_id): ?array {
+        global $wpdb;
+        if ($user_id <= 0 || !class_exists('MFSD_SS_DB')) return null;
+
+        $smg  = $wpdb->prefix . MFSD_SS_DB::TBL_SM_GAMES;
+        $smp  = $wpdb->prefix . MFSD_SS_DB::TBL_SM_PLAYERS;
+        $smss = $wpdb->prefix . MFSD_SS_DB::TBL_SM_SELF_STRENGTHS;
+        $smc  = $wpdb->prefix . MFSD_SS_DB::TBL_SM_CARDS;
+        if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $smg)) !== $smg) return null;
+
+        $game = $wpdb->get_row($wpdb->prepare(
+            "SELECT id, game_type, completed_at FROM $smg
+             WHERE student_user_id = %d AND status = 'complete'
+             ORDER BY COALESCE(completed_at, created_at) DESC, id DESC LIMIT 1",
+            $user_id
+        ), ARRAY_A);
+        if (!$game) return null;
+        $gid = (int) $game['id'];
+
+        $players = $wpdb->get_results($wpdb->prepare(
+            "SELECT id, user_id, role FROM $smp WHERE game_id = %d ORDER BY turn_order ASC, id ASC", $gid
+        ), ARRAY_A) ?: array();
+        $student_pid = 0;
+        foreach ($players as $p) {
+            if ($p['role'] === 'student' && (int) $p['user_id'] === $user_id) { $student_pid = (int) $p['id']; break; }
+        }
+        if (!$student_pid) return null;
+
+        $own = array_values(array_unique(array_filter(array_map('trim', (array) $wpdb->get_col($wpdb->prepare(
+            "SELECT strength_text FROM $smss WHERE game_id = %d AND player_id = %d ORDER BY id ASC", $gid, $student_pid
+        ))), 'strlen')));
+
+        $family = array();
+        $counts = array();
+        if ($game['game_type'] !== 'demo') {
+            $roles = array('parent' => 'Parent', 'carer' => 'Carer', 'sibling' => 'Sibling', 'other' => 'Family member');
+            foreach ($players as $p) {
+                $pid = (int) $p['id'];
+                if ($pid === $student_pid) continue;
+                $picks = array_values(array_unique(array_filter(array_map('trim', (array) $wpdb->get_col($wpdb->prepare(
+                    "SELECT strength_text FROM $smc
+                     WHERE game_id = %d AND author_player_id = %d AND target_player_id = %d AND flagged = 0 AND approved = 1
+                     ORDER BY id ASC",
+                    $gid, $pid, $student_pid
+                ))), 'strlen')));
+                if (!$picks) continue;
+                $family[] = array('role' => $roles[$p['role']] ?? 'Family member', 'strengths' => $picks);
+                foreach ($picks as $t) {
+                    $k = mfsd_ss_lower($t);
+                    if (!isset($counts[$k])) $counts[$k] = array('text' => $t, 'n' => 0);
+                    $counts[$k]['n']++;
+                }
+            }
+        }
+
+        $family_counts = array();
+        foreach ($counts as $c) $family_counts[$c['text']] = $c['n'];
+        arsort($family_counts);
+
+        $shared = array();
+        foreach ($own as $t) if (isset($counts[mfsd_ss_lower($t)])) $shared[] = $t;
+
+        return array(
+            'mode'          => $game['game_type'] === 'demo' ? 'demo' : 'family',
+            'completed_at'  => $game['completed_at'],
+            'own'           => $own,
+            'family'        => $family,
+            'family_counts' => $family_counts,
+            'shared'        => $shared,
+        );
+    }
+}

@@ -11,19 +11,6 @@ class MFSD_SS_Summary {
     // =========================================================================
     // MBTI nickname lookup (local copy — avoids cross-plugin dependency)
     // =========================================================================
-    private static function mbti_label(string $type): string {
-        static $map = [
-            'ISTJ' => 'The Logistician', 'ISFJ' => 'The Defender',
-            'INFJ' => 'The Advocate',    'INTJ' => 'The Architect',
-            'ISTP' => 'The Virtuoso',    'ISFP' => 'The Adventurer',
-            'INFP' => 'The Mediator',    'INTP' => 'The Logician',
-            'ESTP' => 'The Entrepreneur','ESFP' => 'The Entertainer',
-            'ENFP' => 'The Campaigner',  'ENTP' => 'The Debater',
-            'ESTJ' => 'The Executive',   'ESFJ' => 'The Consul',
-            'ENFJ' => 'The Protagonist', 'ENTJ' => 'The Commander',
-        ];
-        return $map[$type] ?? $type;
-    }
 
     // =========================================================================
     // DATA GATHERING
@@ -204,11 +191,9 @@ class MFSD_SS_Summary {
 
         if (empty($result['mbti_type'])) return ['available' => false];
 
-        return [
-            'available' => true,
-            'mbti_type' => $result['mbti_type'],
-            'label'     => self::mbti_label($result['mbti_type']),
-        ];
+        // 5.7.0: availability only. The character reaches Steve through SteveGPT Content aware (name and family,
+        // never the code).
+        return ['available' => true];
     }
 
     private static function get_word_assoc_context(int $student_user_id): array {
@@ -245,12 +230,12 @@ class MFSD_SS_Summary {
         $student = $data['student'];
         $parents = $data['parents'];
         $lens    = $data['lens'];
-        $pers    = $data['personality'];
         $wa      = $data['word_assoc'];
         $name    = $student['display_name'];
         $age     = $student['age'];
 
-        $p  = "STUDENT CONTEXT:\n";
+        $p  = "The strengths below are from this Super Strengths game. If the student context also lists Super Strengths, use the ones below.\n\n";
+        $p .= "STUDENT CONTEXT:\n";
         $p .= "Name: {$name}\n";
         $p .= "Age: {$age}\n\n";
 
@@ -273,10 +258,7 @@ class MFSD_SS_Summary {
             $p .= "\n";
         }
 
-        if ($pers['available']) {
-            $p .= "PERSONALITY TYPE (Who Am I):\n";
-            $p .= "Type: {$pers['mbti_type']} — {$pers['label']}\n\n";
-        }
+        // 5.7.0: no personality line here: Content aware supplies the Who Am I character (name and family).
 
         if ($wa['available']) {
             $p .= "WORD ASSOCIATION (fastest responses):\n";
@@ -302,7 +284,6 @@ class MFSD_SS_Summary {
         $viewer  = $data['viewer'];
         $parents = $data['parents'];
         $lens    = $data['lens'];
-        $pers    = $data['personality'];
         $wa      = $data['word_assoc'];
         $sname   = $student['display_name'];
         $sage    = $student['age'];
@@ -320,7 +301,8 @@ class MFSD_SS_Summary {
         $pname = $this_parent['display_name'];
         $prole = $this_parent['role'];
 
-        $p  = "PARENT CONTEXT:\n";
+        $p  = "The strengths below are from this Super Strengths game. If the student context also lists Super Strengths, use the ones below.\n\n";
+        $p .= "PARENT CONTEXT:\n";
         $p .= "Name: {$pname}\n";
         $p .= "Relationship to student: {$prole}\n\n";
 
@@ -358,10 +340,7 @@ class MFSD_SS_Summary {
             $p .= "\n";
         }
 
-        if ($pers['available']) {
-            $p .= "PERSONALITY TYPE (Who Am I):\n";
-            $p .= "Type: {$pers['mbti_type']} — {$pers['label']}\n\n";
-        }
+        // 5.7.0: no personality line here: Content aware supplies the Who Am I character (name and family).
 
         if ($wa['available']) {
             $p .= "WORD ASSOCIATION ({$sname}'s fastest responses):\n";
@@ -527,6 +506,7 @@ class MFSD_SS_Summary {
         $ai_summary = $stored['ai_summary'] ?? '';
 
         $ctx  = "=== SUPER STRENGTHS MEMORY — SESSION CONTEXT ===\n\n";
+        $ctx .= "The strengths in this session context are from this game. If the student context also lists Super Strengths, use these.\n\n";
         $ctx .= "Student: {$student['display_name']} (age {$student['age']})\n";
         $ctx .= "Student's self-chosen strengths: " . implode(', ', $student['self_strengths']) . "\n\n";
 
@@ -553,10 +533,7 @@ class MFSD_SS_Summary {
             $ctx .= "Solution Lens: {$student['display_name']} and family agreed on {$lc['agreements']} cards.\n\n";
         }
 
-        $pc = $data['personality'];
-        if ($pc['available']) {
-            $ctx .= "Personality type: {$pc['mbti_type']} — {$pc['label']}\n\n";
-        }
+        // 5.7.0: the Who Am I character comes from Content aware, never the code.
 
         $wc = $data['word_assoc'];
         if ($wc['available']) {
