@@ -2112,3 +2112,8 @@ body.mfsd-role-student .ss-wrap .ss-card-tile.matched .ss-card-tile-front {
   .ss-demo-compare-grid,
   .ss-demo-insight-row { grid-template-columns: 1fr; }
 }
+
+/* 6.0.0 (#19): commitment card picker */
+.ss-commit .ss-commit-chip.selected { outline: 2px solid var(--ss-gold, #C9A227); outline-offset: 2px; }
+.ss-commit textarea.ss-input:disabled { opacity: .6; }
+@media (max-width: 400px) { .ss-commit .ss-commit-chip { flex: 1 1 100%; } }

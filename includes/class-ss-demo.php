@@ -54,26 +54,9 @@ class MFSD_SS_Demo {
         return MFSD_SS_Summary::get_lens_context($student_user_id);
     }
 
+    /** 6.0.0 (#19, 24i): through the Content service (flagged answers already gone); at least 3 words, as before. */
     public static function fetch_word_assoc_data(int $student_user_id): array {
-        global $wpdb;
-        $tbl = $wpdb->prefix . 'mfsd_word_associations';
-        if (!$wpdb->get_var("SHOW TABLES LIKE '{$tbl}'")) return ['available' => false];
-
-        $rows = $wpdb->get_results($wpdb->prepare(
-            "SELECT word, association_1, association_2, association_3, time_taken
-             FROM {$tbl} WHERE user_id = %d ORDER BY time_taken ASC LIMIT 5",
-            $student_user_id
-        ), ARRAY_A);
-
-        if (count($rows) < 3) return ['available' => false];
-
-        $lines = [];
-        foreach ($rows as $r) {
-            $assoc   = implode(', ', array_filter([$r['association_1'], $r['association_2'], $r['association_3']]));
-            $lines[] = "{$r['word']}: {$assoc}";
-        }
-
-        return ['available' => true, 'top' => implode("\n", $lines)];
+        return MFSD_SS_Content::wa_from(MFSD_SS_SG::result($student_user_id, 'word_association'), 5, 3);
     }
 
     public static function fetch_personality_data(int $student_user_id): array {
@@ -265,8 +248,10 @@ class MFSD_SS_Demo {
 
         try {
             $ai  = SteveGPT_Chatbot::get($chatbot_id);
-            $raw = $ai->query($prompt, $student_user_id);
-        } catch (\Exception $e) {
+            // 6.0.0 (#19): Prompt Layer §7 — the demo picker is SUGGESTION.
+            $raw = mfsd_steve_query($ai, $prompt, $student_user_id, 'ss demo picker', MFSD_SS_SG::ctx('suggestion', $student_user_id));
+            if ($raw === '') throw new \RuntimeException('Steve did not reply');
+        } catch (\Throwable $e) {
             error_log("MFSD_SS_Demo: SteveGPT query failed (game #{$game_id}): " . $e->getMessage());
             $idx = self::get_strengths_index();
             return self::random_fallback_picks(array_keys($idx), $idx);
@@ -570,7 +555,7 @@ class MFSD_SS_Demo {
         if (!$player) return [];
 
         $player_id   = (int) $player['id'];
-        $student_age = (int) get_user_meta($student_uid, 'mfsd_age', true);
+        $student_age = MFSD_SS_SG::age($student_uid); // 6.0.0: from the Content service
 
         $self_strengths = $wpdb->get_col($wpdb->prepare(
             "SELECT strength_text FROM {$smss} WHERE game_id = %d AND player_id = %d ORDER BY id ASC",
@@ -641,8 +626,10 @@ class MFSD_SS_Demo {
 
         try {
             $ai  = SteveGPT_Chatbot::get($chatbot_id);
-            $raw = $ai->query($p, $data['student_uid']);
-        } catch (\Exception $e) {
+            // 6.0.0 (#19): Prompt Layer §7 — the demo summary is SUMMARY.
+            $raw = mfsd_steve_query($ai, $p, (int) $data['student_uid'], 'ss demo summary', MFSD_SS_SG::ctx('summary', (int) $data['student_uid']));
+            if ($raw === '') return ['error' => 'ai_failed', 'message' => 'Steve did not reply'];
+        } catch (\Throwable $e) {
             return ['error' => 'ai_failed', 'message' => $e->getMessage()];
         }
 
@@ -745,7 +732,7 @@ class MFSD_SS_Demo {
 
         $player_id   = (int) $player['id'];
         $student_name = $player['display_name'];
-        $student_age  = (int) get_user_meta($student_uid, 'mfsd_age', true);
+        $student_age  = MFSD_SS_SG::age($student_uid); // 6.0.0: from the Content service
 
         $self_strengths = $wpdb->get_col($wpdb->prepare(
             "SELECT strength_text FROM {$smss} WHERE game_id = %d AND player_id = %d ORDER BY id ASC",

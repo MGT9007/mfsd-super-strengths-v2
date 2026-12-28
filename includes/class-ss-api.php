@@ -66,6 +66,10 @@ class MFSD_SS_API {
         register_rest_route($ns, '/demo/summary',     [['methods'=>'GET',  'callback'=>[$me,'demo_summary'],     'permission_callback'=>[$me,'auth']]]);
         register_rest_route($ns, '/demo/award-badge', [['methods'=>'POST', 'callback'=>[$me,'demo_award_badge'], 'permission_callback'=>[$me,'auth']]]);
         register_rest_route($ns, '/demo/chat-widget', [['methods'=>'GET',  'callback'=>[$me,'demo_chat_widget'], 'permission_callback'=>[$me,'auth']]]);
+
+        // 6.0.0 (#19): the commitment card (student only; family and demo games)
+        register_rest_route($ns, '/commitment/state', [['methods'=>'GET',  'callback'=>[$me,'commitment_state'], 'permission_callback'=>[$me,'auth']]]);
+        register_rest_route($ns, '/commitment/save',  [['methods'=>'POST', 'callback'=>[$me,'commitment_save'],  'permission_callback'=>[$me,'auth']]]);
     }
 
     public static function auth()     { return is_user_logged_in(); }
@@ -320,8 +324,23 @@ class MFSD_SS_API {
     // POST /validate-text
     // =========================================================================
     public static function validate_text(WP_REST_Request $req) {
-        $text   = sanitize_text_field($req->get_param('text') ?? '');
+        $text    = sanitize_text_field($req->get_param('text') ?? '');
+        $game_id = (int) $req->get_param('game_id');
+        $uid     = get_current_user_id();
+        if (!MFSD_SS_SG::available()) {
+            return self::err('safeguarding_unavailable', MFSD_SS_SG::UNAVAILABLE_MSG, 503);
+        }
+
+        // 6.0.0 (#19, review M1): the safeguarding keyword check runs FIRST on a child's text, whatever the validator
+        // then decides, so blocked text (swearing, a phone number) still raises a flag for an adult.
+        $sev    = MFSD_SS_SG::check($uid, MFSD_SS_SG::is_student_user($uid) ? 'student' : 'family', 'Strength card', $text, 'card',
+                                    $game_id ? 'ss:game' . $game_id : '');
         $result = MFSD_SS_Validator::validate($text);
+        if (MFSD_SS_Content::card_outcome($result['action'], $sev) === 'flag') {
+            // Re-review S1: a held card (the validator's flag or a moderation word) is never added, so the child is
+            // told to pick another strength rather than "it will appear once approved".
+            $result = ['valid' => false, 'action' => 'flag', 'reason' => 'flag', 'message' => MFSD_SS_SG::WAITING_MSG];
+        }
         return rest_ensure_response(['ok' => true, 'result' => $result]);
     }
 
@@ -330,6 +349,7 @@ class MFSD_SS_API {
     // =========================================================================
     public static function submission_save(WP_REST_Request $req) {
         global $wpdb;
+        if (!MFSD_SS_SG::available()) return self::err('safeguarding_unavailable', MFSD_SS_SG::UNAVAILABLE_MSG, 503); // 6.0.0 (#19)
         $uid       = get_current_user_id();
         $game_id   = (int) $req->get_param('game_id');
         $target_id = (int) $req->get_param('target_player_id');
@@ -358,15 +378,20 @@ class MFSD_SS_API {
             if (empty($text)) continue;
 
             if ($is_ft) {
-                $vr = MFSD_SS_Validator::validate($text);
-                if ($vr['action'] === 'block') continue;
-                if ($vr['action'] === 'flag') {
+                // 6.0.0 (#19, review M1): safeguarding check first, whatever the validator then decides.
+                $sev = MFSD_SS_SG::check($uid, (string) $player['role'], 'Strength card', $text, 'card', 'ss:game' . $game_id);
+                $vr  = MFSD_SS_Validator::validate($text);
+                $out = MFSD_SS_Content::card_outcome($vr['action'], $sev);
+                if ($out === 'block') continue;
+                if ($out === 'flag') {
                     $flag = 1; $flagged++;
-                    $wpdb->insert($fl, [
-                        'game_id' => $game_id, 'player_id' => $player_id,
-                        'target_player_id' => $target_id, 'submitted_text' => $text,
-                        'matched_rule' => $vr['matched'] ?? 'pattern', 'status' => 'pending',
-                    ]);
+                    if ($vr['action'] === 'flag') {
+                        $wpdb->insert($fl, [
+                            'game_id' => $game_id, 'player_id' => $player_id,
+                            'target_player_id' => $target_id, 'submitted_text' => $text,
+                            'matched_rule' => $vr['matched'] ?? 'pattern', 'status' => 'pending',
+                        ]);
+                    } // a moderation word is held by safeguarding until an admin releases it
                 }
             }
 
@@ -1308,7 +1333,7 @@ class MFSD_SS_API {
         $uid        = get_current_user_id();
         $user       = get_userdata($uid);
         $name       = $user->display_name;
-        $age        = (int) get_user_meta($uid, 'mfsd_age', true);
+        $age        = MFSD_SS_SG::age($uid); // 6.0.0: from the Content service
         $chatbot_id = get_option('mfsd_stevegpt_map_ss_welcome_intro', '');
 
         if (!$chatbot_id || !class_exists('SteveGPT_Chatbot')) {
@@ -1325,8 +1350,9 @@ class MFSD_SS_API {
         ];
         $end_cond = $mode_desc[$mode] ?? 'complete the memory board';
 
-        $prompt = "You are Steve Sallis, warm coach on the My Future Self platform.\n\n"
-            . "Write a short, encouraging welcome for {$name} (age {$age}) who is about to start Super Strengths Memory — a family card game.\n\n"
+        // 6.0.0: no persona line in PHP (style guide §2).
+        $prompt = "This is for {$name}, a {$age}-year-old UK student.\n\n"
+            . "Write a short, encouraging welcome for {$name}, who is about to start Super Strengths Memory — a family card game.\n\n"
             . "Phase 1: Each player picks 5 strengths that describe themselves.\n"
             . "Phase 2: Each player writes 5 strength cards for every other family member.\n"
             . "Then everyone plays a memory matching game — {$end_cond}.\n\n"
@@ -1337,7 +1363,7 @@ class MFSD_SS_API {
             'student_name'  => $name,
             'student_age'   => $age,
             'end_condition' => $end_cond,
-        ], $uid);
+        ], $uid, MFSD_SS_SG::ctx('summary', $uid));
 
         return rest_ensure_response([
             'ok'         => true,
@@ -1350,6 +1376,7 @@ class MFSD_SS_API {
     // MEMORY GAME — POST /memory/self-save
     // =========================================================================
     public static function memory_self_save(WP_REST_Request $req) {
+        if (!MFSD_SS_SG::available()) return self::err('safeguarding_unavailable', MFSD_SS_SG::UNAVAILABLE_MSG, 503); // 6.0.0 (#19)
         $uid       = get_current_user_id();
         $game_id   = (int) $req->get_param('game_id');
         $strengths = $req->get_param('strengths') ?? [];
@@ -1383,6 +1410,7 @@ class MFSD_SS_API {
     // MEMORY GAME — POST /memory/others-save
     // =========================================================================
     public static function memory_others_save(WP_REST_Request $req) {
+        if (!MFSD_SS_SG::available()) return self::err('safeguarding_unavailable', MFSD_SS_SG::UNAVAILABLE_MSG, 503); // 6.0.0 (#19)
         $uid       = get_current_user_id();
         $game_id   = (int) $req->get_param('game_id');
         $target_id = (int) $req->get_param('target_player_id');
@@ -1581,7 +1609,8 @@ class MFSD_SS_API {
             return rest_ensure_response(['ok' => true, 'completion_earned' => false, 'winner_badge_slug' => null]);
         }
 
-        $completion_slug = MFSD_SS_Badges::award_completion($uid, $game_id);
+        // 6.0.0 (#19): the completion badge (and the task) now wait for the commitment card (commitment/save).
+        $completion_slug = false;
         $winner_slug     = MFSD_SS_Badges::get_awarded_badge($uid, 'winner');
 
         return rest_ensure_response([
@@ -1722,8 +1751,8 @@ class MFSD_SS_API {
                     fn($s) => "• {$s['text']} (written by {$s['author']})",
                     $my_data['strengths']
                 ));
-                $prompt = "You are Steve Sallis, author of the Solutions Mindset. "
-                    . "A family has just played Super Strengths Cards, where each person writes strength cards for the others.\n\n"
+                // 6.0.0: no persona line in PHP (style guide §2).
+                $prompt = "A family has just played Super Strengths Cards, where each person writes strength cards for the others.\n\n"
                     . "Here are the strengths {$name}'s family identified for them:\n{$list}\n\n"
                     . "In 3-4 warm, encouraging sentences, reflect on what these strengths reveal about {$name} as a person "
                     . "and their potential. Use the Solutions Mindset voice — solution-focused, empowering, specific. "
@@ -1731,7 +1760,7 @@ class MFSD_SS_API {
                 $ai_summary = MFSD_SS_Game::steve_task('mfsd_stevegpt_map_ss_game_summary', $prompt, [
                     'student_name'   => $name,
                     'strengths_list' => $list,
-                ], $uid);
+                ], $uid, MFSD_SS_SG::ctx('summary', $uid));
             }
         }
 
@@ -1777,6 +1806,13 @@ class MFSD_SS_API {
 
         $self_strengths = array_values(array_unique(array_map('sanitize_text_field', $self_strengths)));
 
+        // 6.0.0 (#19): safeguarding check on the child's picks (normally from the list); a moderation word is dropped.
+        if (!MFSD_SS_SG::available()) return self::err('safeguarding_unavailable', MFSD_SS_SG::UNAVAILABLE_MSG, 503);
+        $self_strengths = array_values(array_filter($self_strengths, function ($t) use ($uid) {
+            return MFSD_SS_SG::check($uid, 'student', 'Own strength', (string) $t, 'self') !== 'moderation';
+        }));
+        if (!$self_strengths) return self::err('no_strengths', 'Please pick your strengths from the list.');
+
         // If active demo game exists, resume it
         $existing = MFSD_SS_Demo::get_status($uid);
         if ($existing['found'] && $existing['status'] !== 'complete') {
@@ -1799,7 +1835,7 @@ class MFSD_SS_API {
         }
 
         $user      = get_userdata($uid);
-        $age       = (int) get_user_meta($uid, 'mfsd_age', true);
+        $age       = MFSD_SS_SG::age($uid); // 6.0.0: from the Content service
         $game_key  = 'demo_' . $uid . '_' . time();
 
         $smg = $wpdb->prefix . MFSD_SS_DB::TBL_SM_GAMES;
@@ -2044,14 +2080,10 @@ class MFSD_SS_API {
         $player = MFSD_SS_Demo::get_player($game_id, $uid);
         if (!$player) return self::err('not_in_game', 'Not in demo game', 403);
 
-        // Mark task complete in course progress
-        if (function_exists('mfsd_set_task_status')) {
-            mfsd_set_task_status($uid, 'super_strengths', 'completed');
-        }
-
-        // Completion badge — try to award; if already awarded, fetch existing slug
-        $newly_completion = MFSD_SS_Badges::award_completion($uid, $game_id);
-        $completion_slug  = $newly_completion ?: MFSD_SS_Badges::get_awarded_badge($uid, 'complete') ?: '';
+        // 6.0.0 (#19): the task and the completion badge now wait for the commitment card (commitment/save).
+        // A badge already held is still shown.
+        $newly_completion = false;
+        $completion_slug  = MFSD_SS_Badges::get_awarded_badge($uid, 'complete') ?: '';
 
         // Winner badge — only when all pairs matched (perfect score)
         $winner_slug   = '';
@@ -2108,6 +2140,41 @@ class MFSD_SS_API {
             'avatar_image'    => $appearance['avatar_image'] ?? '',
             'ai_name'         => $appearance['ai_name'] ?? 'Steve',
             'greeting'        => $appearance['start_sentence'] ?? 'Hi! Ask me anything about your Super Strengths.',
+        ]);
+    }
+
+    // =========================================================================
+    // 6.0.0 (#19) — COMMITMENT CARD
+    // GET /commitment/state?game_id=   POST /commitment/save {game_id, strength, text, keep}
+    // =========================================================================
+    public static function commitment_state(WP_REST_Request $req) {
+        $uid     = get_current_user_id();
+        $game_id = (int) $req->get_param('game_id');
+        $student = MFSD_SS_Commitment::student_player($game_id, $uid);
+        if (!$student) return rest_ensure_response(['ok' => true, 'required' => false]);
+        return rest_ensure_response(['required' => true] + MFSD_SS_Commitment::state($game_id, $student));
+    }
+
+    public static function commitment_save(WP_REST_Request $req) {
+        $uid     = get_current_user_id();
+        $game_id = (int) $req->get_param('game_id');
+        $student = MFSD_SS_Commitment::student_player($game_id, $uid);
+        if (!$student) return self::err('not_student', 'Only the student in a finished game chooses a strength to use.', 403);
+        if (!MFSD_SS_SG::available()) return self::err('safeguarding_unavailable', MFSD_SS_SG::UNAVAILABLE_MSG, 503);
+
+        $res = MFSD_SS_Commitment::save(
+            $game_id, $student,
+            (string) $req->get_param('strength'),
+            (string) $req->get_param('text'),
+            (bool) $req->get_param('keep')
+        );
+        if (is_wp_error($res)) return $res;
+
+        $slug = (string) ($res['completion_slug'] ?? '');
+        unset($res['completion_slug']);
+        return rest_ensure_response(['required' => true] + $res + [
+            'completion_earned'    => $slug !== '',
+            'completion_badge_url' => $slug !== '' ? MFSD_SS_URL . 'assets/badges/' . self::badge_slug_to_image($slug) : '',
         ]);
     }
 }

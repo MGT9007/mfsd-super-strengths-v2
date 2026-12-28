@@ -1131,16 +1131,17 @@
           showFtError(ftMsg, 'block', null, 'Please enter between ' + cfg.ftMinLen + ' and ' + cfg.ftMaxLen + ' characters.'); return;
         }
         ftBtn.disabled = true;
-        const vr = await api('validate-text', 'POST', { text: txt });
+        const vr = await api('validate-text', 'POST', { text: txt, game_id: state.gameId || 0 });
         ftBtn.disabled = false;
         const result = vr.result;
         if (result.action === 'block') { showFtError(ftMsg, 'block', '🚫', result.message); ftInput.classList.add('error'); return; }
         if (result.action === 'flag') {
+          // 6.0.0 (review S2): a held card never counts towards the 5, so it isn't added; the message stays.
           showFtError(ftMsg, 'flag', '⏳', result.message);
-          addDraftCard(target.id, { type: 'free', text: txt, strength_id: null, flagged: true });
-        } else {
-          addDraftCard(target.id, { type: 'free', text: txt, strength_id: null });
+          ftInput.value = ''; ftInput.classList.remove('error');
+          return;
         }
+        addDraftCard(target.id, { type: 'free', text: txt, strength_id: null });
         ftInput.value = ''; ftInput.classList.remove('error'); ftMsg.innerHTML = '';
         refreshTags(document.getElementById('ss-tags'), target, required);
         const sub = document.getElementById('ss-card-count');
@@ -1522,7 +1523,7 @@
           return;
         }
         ftBtn.disabled = true;
-        const vr = await api('validate-text', 'POST', { text: txt });
+        const vr = await api('validate-text', 'POST', { text: txt, game_id: state.gameId || 0 });
         ftBtn.disabled = false;
         const result = vr.result;
         if (result.action === 'block') {
@@ -1531,11 +1532,13 @@
           return;
         }
         if (result.action === 'flag') {
+          // 6.0.0 (review S2): a held card never counts towards the cards needed, so it isn't added; the message stays.
           showFtError(ftMsg, 'flag', '⏳', result.message);
-          addDraftCard(target.id, { type: 'free', text: txt, strength_id: null, flagged: true });
-        } else {
-          addDraftCard(target.id, { type: 'free', text: txt, strength_id: null });
+          ftInput.value = '';
+          ftInput.classList.remove('error');
+          return;
         }
+        addDraftCard(target.id, { type: 'free', text: txt, strength_id: null });
         ftInput.value = '';
         ftInput.classList.remove('error');
         ftMsg.innerHTML = '';
@@ -3241,6 +3244,9 @@
       }, 600);
     }
 
+    // 6.0.0 (#19): the commitment card (required) — below Steve's summary
+    container.appendChild(commitmentBlock());
+
     // Chat widget placeholder
     const chatEl = el('div', '');
     chatEl.id = 'ss-chat-placeholder';
@@ -3404,6 +3410,143 @@
       if (e.key === 'Escape') { modal.remove(); document.removeEventListener('keydown', onEsc); }
     });
     document.body.appendChild(modal);
+  }
+
+  // =========================================================================
+  // 6.0.0 (#19) — COMMITMENT CARD: "Pick a strength to use this week"
+  // Required: the task, its badge and coins only complete once it is saved.
+  // =========================================================================
+  function commitmentBlock() {
+    const card = el('div', 'ss-card ss-commit');
+    card.style.margin = '0 16px 16px';
+    card.innerHTML = '<div class="ss-section-label" style="margin-bottom:10px;">💪 Pick a strength to use this week</div>'
+      + '<div class="ss-commit-body" style="color:var(--ss-text-dim);font-size:14px;">Loading…</div>';
+    loadCommitment(card);
+    return card;
+  }
+
+  async function loadCommitment(card) {
+    const body = card.querySelector('.ss-commit-body');
+    try {
+      const st = await api('commitment/state?game_id=' + encodeURIComponent(state.gameId), 'GET');
+      if (!st || !st.required) { card.remove(); return; }
+      renderCommitment(card, st, null);
+    } catch (e) {
+      body.textContent = 'Could not load this step. Please reload the page.';
+    }
+  }
+
+  function renderCommitment(card, st, saved) {
+    const body = card.querySelector('.ss-commit-body');
+    body.innerHTML = '';
+    body.style.color = 'var(--ss-text)';
+
+    if (st.done) {
+      const p = el('p', '');
+      p.style.cssText = 'margin:0;font-size:15px;line-height:1.6;';
+      p.innerHTML = st.strength
+        ? 'I\'ll use my <strong>' + escHtml(st.strength) + '</strong> when ' + escHtml(st.text)
+        : escHtml(st.text);
+      body.appendChild(p);
+      const note = el('p', '');
+      note.style.cssText = 'margin:10px 0 0;font-size:13px;color:var(--ss-text-dim);';
+      note.textContent = st.on_home_screen
+        ? '✅ On your home screen. When your family sees you do it, they confirm it and you earn your coins.'
+        : '✅ Saved. Tell your family what you\'re going to try this week!';
+      body.appendChild(note);
+      if (saved && saved.completion_earned) {
+        const row = el('div', 'ss-badge-row');
+        row.style.marginTop = '14px';
+        renderBadgeAward(row, saved.completion_badge_url, 'Super Strengths', 10);
+        body.appendChild(row);
+      }
+      return;
+    }
+
+    const err = el('div', '');
+    err.style.cssText = 'color:var(--ss-red);font-size:13px;margin-top:8px;min-height:1em;';
+
+    if (st.working_on) {
+      const p = el('p', '');
+      p.style.cssText = 'margin:0 0 12px;font-size:15px;line-height:1.6;';
+      p.innerHTML = 'You\'re working on: <strong>' + escHtml(st.working_on.title) + '</strong>';
+      body.appendChild(p);
+      const keepBtn = el('button', 'ss-btn ss-btn-gold', 'Keep going with this one');
+      keepBtn.style.minHeight = '44px';
+      keepBtn.onclick = () => saveCommitment(card, { keep: true }, keepBtn, err);
+      body.appendChild(keepBtn);
+      body.appendChild(err);
+      return;
+    }
+
+    const intro = el('p', '');
+    intro.style.cssText = 'margin:0 0 10px;font-size:14px;color:var(--ss-text-dim);';
+    intro.textContent = 'Choose one strength and use it on purpose this week.';
+    body.appendChild(intro);
+
+    let chosen = '';
+    const chips = el('div', 'ss-strength-chips');
+    chips.style.cssText = 'display:flex;flex-wrap:wrap;gap:8px;';
+    const sentenceLabel = el('label', '');
+    (st.chips || []).forEach(c => {
+      const b = el('button', 'ss-strength-chip ss-commit-chip');
+      b.type = 'button';
+      b.style.cssText = 'min-height:44px;cursor:pointer;text-align:left;';
+      b.innerHTML = '<span>' + escHtml(c.text) + '</span>'
+        + (c.label ? '<span style="display:block;font-size:11px;opacity:.75;">' + escHtml(c.label) + '</span>' : '');
+      b.onclick = () => {
+        chosen = c.text;
+        chips.querySelectorAll('.ss-commit-chip').forEach(x => x.classList.toggle('selected', x === b));
+        sentenceLabel.innerHTML = 'I\'ll use my <strong>' + escHtml(c.text) + '</strong> when…';
+        input.disabled = false;
+        input.focus();
+        updateBtn();
+      };
+      chips.appendChild(b);
+    });
+    body.appendChild(chips);
+
+    sentenceLabel.style.cssText = 'display:block;margin:14px 0 6px;font-size:14px;';
+    sentenceLabel.textContent = 'Pick a strength first';
+    body.appendChild(sentenceLabel);
+
+    const input = el('textarea', 'ss-input');
+    input.rows = 2;
+    input.maxLength = st.max || cfg.commitMax || 140;
+    input.placeholder = 'e.g. I help my brother with his homework on Wednesday';
+    input.disabled = true;
+    input.style.cssText = 'width:100%;box-sizing:border-box;resize:vertical;';
+    body.appendChild(input);
+
+    const count = el('div', '');
+    count.style.cssText = 'text-align:right;font-size:12px;color:var(--ss-text-dim);';
+    body.appendChild(count);
+
+    const btn = el('button', 'ss-btn ss-btn-gold', 'Add to my home screen');
+    btn.style.cssText = 'margin-top:10px;min-height:44px;width:100%;';
+    btn.disabled = true;
+    const updateBtn = () => {
+      const len = input.value.trim().length;
+      count.textContent = input.value.length + '/' + input.maxLength;
+      btn.disabled = !chosen || len === 0;
+    };
+    input.addEventListener('input', updateBtn);
+    btn.onclick = () => saveCommitment(card, { strength: chosen, text: input.value.trim() }, btn, err);
+    body.appendChild(btn);
+    body.appendChild(err);
+    updateBtn();
+  }
+
+  async function saveCommitment(card, payload, btn, err) {
+    btn.disabled = true;
+    err.textContent = '';
+    try {
+      const res = await api('commitment/save', 'POST', Object.assign({ game_id: state.gameId }, payload));
+      renderCommitment(card, res, res);
+    } catch (e) {
+      err.textContent = e.message || 'Could not save. Please try again.';
+      btn.disabled = false;
+    }
   }
 
   function renderBadgeAward(container, imageUrl, type, coins) {
@@ -4120,6 +4263,9 @@
       aiCard.appendChild(renderAISectionTabs(sections));
       inner.appendChild(aiCard);
     }
+
+    // 6.0.0 (#19): the commitment card (required) — below Steve's summary
+    inner.appendChild(commitmentBlock());
 
     // Badge awards — show on first AND subsequent visits
     const hasCompletionBadge = badgeInfo && badgeInfo.completion_slug;

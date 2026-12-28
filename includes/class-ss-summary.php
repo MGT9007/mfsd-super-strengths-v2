@@ -46,14 +46,17 @@ class MFSD_SS_Summary {
 
         $student_uid = (int) $student_player['user_id'];
         $student_pid = (int) $student_player['id'];
-        $student_age = (int) get_user_meta($student_uid, 'mfsd_age', true);
+        $student_age = MFSD_SS_SG::age($student_uid); // 6.0.0: from the Content service
 
         // Self-strengths indexed by player_id
         $ss_rows = $wpdb->get_results($wpdb->prepare(
             "SELECT player_id, strength_text FROM $smss WHERE game_id = %d ORDER BY id ASC", $game_id
         ), ARRAY_A);
+        // 6.0.0 (#19): anything the child wrote that safeguarding withholds (unreleased moderation) never reaches a prompt.
+        $held = MFSD_SS_SG::withheld_texts($student_uid);
         $self_by_player = [];
         foreach ($ss_rows as $row) {
+            if (!MFSD_SS_Content::without([$row['strength_text']], $held)) continue;
             $self_by_player[(int) $row['player_id']][] = $row['strength_text'];
         }
 
@@ -65,6 +68,7 @@ class MFSD_SS_Summary {
         ), ARRAY_A);
         $cards_map = [];
         foreach ($card_rows as $c) {
+            if (!MFSD_SS_Content::without([$c['strength_text']], $held)) continue;
             $aid = (int) $c['author_player_id'];
             $tid = (int) $c['target_player_id'];
             $cards_map[$aid][$tid][] = $c['strength_text'];
@@ -102,6 +106,7 @@ class MFSD_SS_Summary {
             'lens'        => self::get_lens_context($student_uid),
             'personality' => self::get_personality_context($student_uid),
             'word_assoc'  => self::get_word_assoc_context($student_uid),
+            'commitment'  => MFSD_SS_Commitment::for_parent($student_player), // 6.0.0 (#19)
         ];
     }
 
@@ -109,72 +114,12 @@ class MFSD_SS_Summary {
     // CONTEXT FETCHERS — all degrade gracefully if data / table absent
     // =========================================================================
 
+    /**
+     * 6.0.0 (#19, 24i): Solution Lens through the Content service, so a child's own word that safeguarding flagged
+     * never reaches a prompt. Steve's earlier Solution Lens summary is no longer carried (results map: not carried).
+     */
     public static function get_lens_context(int $student_user_id): array {
-        global $wpdb;
-        $tbl_s = $wpdb->prefix . 'mfsd_lens_sessions';
-        $tbl_r = $wpdb->prefix . 'mfsd_lens_responses';
-        $tbl_i = $wpdb->prefix . 'mfsd_lens_images';
-
-        if (!$wpdb->get_var("SHOW TABLES LIKE '{$tbl_s}'")) {
-            return ['available' => false];
-        }
-
-        $session = $wpdb->get_row($wpdb->prepare(
-            "SELECT * FROM {$tbl_s} WHERE student_id = %d AND status = 'complete'
-             ORDER BY completed_at DESC LIMIT 1",
-            $student_user_id
-        ), ARRAY_A);
-
-        if (!$session) return ['available' => false];
-
-        // Calculate agreements/differences from response pairs
-        $responses = [];
-        if ($wpdb->get_var("SHOW TABLES LIKE '{$tbl_r}'")) {
-            $responses = $wpdb->get_results($wpdb->prepare(
-                "SELECT r.role, r.card_position, r.choice, r.other_text,
-                        i.name AS image_name, i.choice1_label, i.choice2_label
-                 FROM {$tbl_r} r
-                 LEFT JOIN {$tbl_i} i ON i.id = r.image_id
-                 WHERE r.session_id = %s ORDER BY r.card_position ASC",
-                $session['session_id']
-            ), ARRAY_A);
-        }
-
-        $by_card = [];
-        foreach ($responses as $r) {
-            $by_card[(int) $r['card_position']][$r['role']] = $r;
-        }
-
-        $agreements = 0;
-        $diff_parts = [];
-        foreach ($by_card as $pos => $row) {
-            $s = $row['student'] ?? null;
-            $pa = $row['parent']  ?? null;
-            if (!$s || !$pa) continue;
-            $s_lbl  = ($s['choice']  === 'other') ? ($s['other_text']  ?? '') : ($s['choice']  === 'choice1' ? $s['choice1_label']  : $s['choice2_label']);
-            $p_lbl  = ($pa['choice'] === 'other') ? ($pa['other_text'] ?? '') : ($pa['choice'] === 'choice1' ? $pa['choice1_label'] : $pa['choice2_label']);
-            if ($s_lbl === $p_lbl) {
-                $agreements++;
-            } else {
-                $img          = $s['image_name'] ?? ('Card ' . ($pos + 1));
-                $diff_parts[] = "{$img}: student saw {$s_lbl}, parent saw {$p_lbl}";
-            }
-        }
-
-        $lens_summary = '';
-        if (!empty($session['ai_summary'])) {
-            $lens_summary = strip_tags($session['ai_summary']);
-            if (mb_strlen($lens_summary) > 300) {
-                $lens_summary = mb_substr($lens_summary, 0, 297) . '…';
-            }
-        }
-
-        return [
-            'available'   => true,
-            'agreements'  => $agreements,
-            'differences' => empty($diff_parts) ? 'none' : implode('; ', $diff_parts),
-            'summary'     => $lens_summary,
-        ];
+        return MFSD_SS_Content::lens_from(MFSD_SS_SG::result($student_user_id, 'solution_lens'));
     }
 
     private static function get_personality_context(int $student_user_id): array {
@@ -196,30 +141,9 @@ class MFSD_SS_Summary {
         return ['available' => true];
     }
 
+    /** 6.0.0 (#19, 24i): Word Association through the Content service (flagged answers already gone), newest first. */
     private static function get_word_assoc_context(int $student_user_id): array {
-        global $wpdb;
-        $tbl = $wpdb->prefix . 'mfsd_word_associations';
-        if (!$wpdb->get_var("SHOW TABLES LIKE '{$tbl}'")) return ['available' => false];
-
-        $rows = $wpdb->get_results($wpdb->prepare(
-            "SELECT word, association_1, association_2, association_3, time_taken
-             FROM {$tbl} WHERE user_id = %d ORDER BY time_taken ASC LIMIT 5",
-            $student_user_id
-        ), ARRAY_A);
-
-        if (empty($rows)) return ['available' => false];
-
-        $lines = [];
-        foreach ($rows as $r) {
-            $secs  = ($r['time_taken'] > 0) ? round($r['time_taken'] / 1000, 1) . 's' : '';
-            $assoc = implode(', ', array_filter([$r['association_1'], $r['association_2'], $r['association_3']]));
-            $lines[] = "{$r['word']}: {$assoc}" . ($secs ? " ({$secs})" : '');
-        }
-
-        return [
-            'available' => true,
-            'top'       => implode("\n", $lines),
-        ];
+        return MFSD_SS_Content::wa_from(MFSD_SS_SG::result($student_user_id, 'word_association'), 5);
     }
 
     // =========================================================================
@@ -261,7 +185,7 @@ class MFSD_SS_Summary {
         // 5.7.0: no personality line here: Content aware supplies the Who Am I character (name and family).
 
         if ($wa['available']) {
-            $p .= "WORD ASSOCIATION (fastest responses):\n";
+            $p .= "WORD ASSOCIATION (their most recent answers):\n";
             $p .= $wa['top'] . "\n\n";
         }
 
@@ -343,7 +267,7 @@ class MFSD_SS_Summary {
         // 5.7.0: no personality line here: Content aware supplies the Who Am I character (name and family).
 
         if ($wa['available']) {
-            $p .= "WORD ASSOCIATION ({$sname}'s fastest responses):\n";
+            $p .= "WORD ASSOCIATION ({$sname}'s most recent answers):\n";
             $p .= $wa['top'] . "\n\n";
         }
 
@@ -357,7 +281,12 @@ class MFSD_SS_Summary {
             $p .= "\n";
         }
 
-        $p .= "Using the OUTPUT FORMAT in your instructions, generate {$pname}'s Super Strengths parent insight summary across all four sections.";
+        // 6.0.0 (#19): "Their commitment" (v5.7 §4); "(not shown)" while safeguarding holds it back.
+        $cm = $data['commitment'] ?? [];
+        $p .= MFSD_SS_Content::commitment_section($sname, (string) ($cm['strength'] ?? ''), (string) ($cm['text'] ?? ''), !empty($cm['withheld']));
+
+        $p .= "Using the OUTPUT FORMAT in your instructions, generate {$pname}'s Super Strengths parent insight summary across all four sections"
+            . (!empty($cm['text']) ? ', then the commitment section.' : '.');
         return $p;
     }
 
@@ -395,7 +324,18 @@ class MFSD_SS_Summary {
                 ? (int) $data['student']['user_id']
                 : (int) $data['viewer']['user_id'];
 
-            $raw      = $ai->query($prompt, $user_id);
+            // 6.0.0 (#19): safeguarding context (Prompt Layer §7): SUMMARY for the child, PARENT_SUMMARY with the
+            // parent-visible flags for a parent. The child is always the subject.
+            $child_id = (int) $data['student']['user_id'];
+            $ctx      = $is_student
+                ? MFSD_SS_SG::ctx('summary', $child_id)
+                : MFSD_SS_SG::ctx('parent_summary', $child_id, ['flags' => MFSD_SS_SG::parent_flags($child_id)]);
+            $raw      = mfsd_steve_query($ai, $prompt, $user_id, 'ss summary', $ctx);
+            if ($raw === '') return ['error' => 'ai_failed', 'message' => 'Steve did not reply'];
+            if (!$is_student) {
+                $note = self::extract_parent_note($raw);
+                if ($note !== '' && function_exists('mfsd_concern_save_parent_note')) mfsd_concern_save_parent_note($child_id, MFSD_SS_SG::TASK, $note);
+            }
             $sections = self::parse_sections($raw, $is_student);
 
             // Persist to mfsd_sm_summaries
@@ -419,9 +359,17 @@ class MFSD_SS_Summary {
             }
 
             return ['ok' => true, 'sections' => $sections, 'raw' => $raw];
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             return ['error' => 'ai_failed', 'message' => $e->getMessage()];
         }
+    }
+
+    /** 6.0.0 (#19): pulls a final "PARENT_NOTE: …" line out of the AI text ('' if none or "none"). */
+    private static function extract_parent_note(string &$text): string {
+        $note = '';
+        if (preg_match('/^\s*PARENT_NOTE\s*:\s*(.+)$/mi', $text, $m)) $note = trim($m[1]);
+        $text = trim(preg_replace('/^\s*PARENT_NOTE\s*:.*$/mi', '', $text));
+        return strtolower($note) === 'none' ? '' : $note;
     }
 
     /**
@@ -537,7 +485,7 @@ class MFSD_SS_Summary {
 
         $wc = $data['word_assoc'];
         if ($wc['available']) {
-            $ctx .= "Word Association (fastest responses):\n{$wc['top']}\n\n";
+            $ctx .= "Word Association (most recent answers):\n{$wc['top']}\n\n";
         }
 
         if ($ai_summary) {

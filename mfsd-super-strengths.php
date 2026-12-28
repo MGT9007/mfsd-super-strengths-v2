@@ -2,16 +2,21 @@
 /**
  * Plugin Name: MFSD Super Strengths Cards
  * Description: Family card game — Extended (Phase A+B), Family Short (Phase A), or Memory mode.
- * Version: 5.7.0
+ * Version: 6.0.0
  * Author: MisterT9007
+ * Requires Plugins: mfsd-content
  */
 
 if (!defined('ABSPATH')) exit;
 
-define('MFSD_SS_VERSION', '5.7.0');
+define('MFSD_SS_VERSION', '6.0.0');
 define('MFSD_SS_PATH',    plugin_dir_path(__FILE__));
 define('MFSD_SS_URL',     plugin_dir_url(__FILE__));
 
+require_once MFSD_SS_PATH . 'includes/mfsd-shared-helpers.php';    // 6.0.0: copied unchanged from the Week 2 plugins
+require_once MFSD_SS_PATH . 'includes/class-ss-content.php';        // 6.0.0 (#19): pure rules
+require_once MFSD_SS_PATH . 'includes/class-ss-safeguarding.php';   // 6.0.0 (#19): safeguarding + Steve calls
+require_once MFSD_SS_PATH . 'includes/class-ss-commitment.php';     // 6.0.0 (#19): the commitment card
 require_once MFSD_SS_PATH . 'includes/class-ss-db.php';
 require_once MFSD_SS_PATH . 'includes/class-ss-validator.php';
 require_once MFSD_SS_PATH . 'includes/class-ss-game.php';
@@ -43,6 +48,23 @@ final class MFSD_Super_Strengths {
         if (!wp_next_scheduled('mfsd_ss_turn_timeout_check')) {
             wp_schedule_event(time(), 'hourly', 'mfsd_ss_turn_timeout_check');
         }
+
+        // 6.0.0 (#19): safeguarding source, parent summary refresh on a new flag, commitment card source
+        add_filter('mfsd_safeguarding_sources', function ($s) { $s[MFSD_SS_SG::TASK] = 'Super Strengths'; return $s; });
+        add_action('mfsd_concern_flag_raised', [$this, 'on_flag_raised'], 10, 3);
+        add_filter('mfsd_commitment_sources', ['MFSD_SS_Commitment', 'register_source']);
+    }
+
+    /** A new flag on this task (or on its commitment card) means the cached parent summaries must be rewritten. */
+    public function on_flag_raised($flag_id, $user_id, $source_task) {
+        if ($source_task === 'commitments') {
+            // Review minor: only a flag on THIS task's card (Commitments files it under the card id).
+            $flag = class_exists('MFSD_SG_Flags') ? MFSD_SG_Flags::get_one((int) $flag_id) : null;
+            if (!$flag || !MFSD_SS_SG::owns_card((int) $user_id, (string) ($flag['source_ref'] ?? ''))) return;
+        } elseif ($source_task !== MFSD_SS_SG::TASK) {
+            return;
+        }
+        MFSD_SS_SG::clear_parent_summaries((int) $user_id);
     }
 
     public function activate() {
@@ -66,6 +88,10 @@ final class MFSD_Super_Strengths {
     public function shortcode() {
         if (!is_user_logged_in()) {
             return '<p class="ss-error">Please log in to play Super Strengths Cards.</p>';
+        }
+        // 6.0.0 (#19): safeguarding is required. Without it the child's own words can't be checked, so the task is closed.
+        if (!MFSD_SS_SG::available()) {
+            return '<p style="text-align:center;padding:40px;color:#555;">' . esc_html(MFSD_SS_SG::UNAVAILABLE_MSG) . '</p>';
         }
 
         // ── Ordering gate — students only ──────────────────────────────────
@@ -96,7 +122,7 @@ final class MFSD_Super_Strengths {
 
         $user_id   = get_current_user_id();
         $user      = get_userdata($user_id);
-        $age       = (int) get_user_meta($user_id, 'mfsd_age', true);
+        $age       = MFSD_SS_SG::age($user_id); // 6.0.0: from the Content service
 
         $ft_enabled = false;
         if ($age >= 13 && $age <= 14 && get_option('mfsd_ss_free_text_13_14') === '1') $ft_enabled = true;
@@ -169,6 +195,7 @@ final class MFSD_Super_Strengths {
             'steveAvatarUrl'              => $steve_avatar_url,
             'studentAvatarUrl'            => function_exists('mfsd_get_user_avatar_url') ? mfsd_get_user_avatar_url($user_id) : (get_avatar_url($user_id, ['size' => 80]) ?: ''),
             'welcomeChatContext'          => $welcome_chat_context,
+            'commitMax'                   => MFSD_SS_Content::MAX_SENTENCE, // 6.0.0 (#19)
         ]);
 
         return '<div id="mfsd-ss-root"></div>';
@@ -188,61 +215,73 @@ final class MFSD_Super_Strengths {
 
     public function register_stevegpt_slots(array $slots): array {
         $slots[] = [
-            'plugin' => 'Super Strengths',
+            'plugin'    => 'Super Strengths',
+            'task_slug' => MFSD_SS_SG::TASK,
             'role'   => 'Welcome intro',
             'option' => 'mfsd_stevegpt_map_ss_welcome_intro',
             'tokens' => ['student_name', 'student_age', 'end_condition'],
         ];
         $slots[] = [
-            'plugin' => 'Super Strengths',
+            'plugin'    => 'Super Strengths',
+            'task_slug' => MFSD_SS_SG::TASK,
             'role'   => 'Welcome chat',
             'option' => 'mfsd_stevegpt_map_ss_welcome_chat',
             'tokens' => [],
         ];
         $slots[] = [
-            'plugin' => 'Super Strengths',
+            'plugin'    => 'Super Strengths',
+            'task_slug' => MFSD_SS_SG::TASK,
             'role'   => 'Game strengths summary',
             'option' => 'mfsd_stevegpt_map_ss_game_summary',
             'tokens' => ['student_name', 'strengths_list'],
         ];
         $slots[] = [
-            'plugin' => 'Super Strengths',
+            'plugin'    => 'Super Strengths',
+            'task_slug' => MFSD_SS_SG::TASK,
             'role'   => 'Student summary',
             'option' => 'mfsd_stevegpt_map_ss_student_summary',
             'tokens' => ['student_name', 'student_age', 'student_self_strengths', 'family_voted_strengths', 'student_sees_parent_strengths', 'lens_context', 'word_assoc_context'],
         ];
         $slots[] = [
-            'plugin' => 'Super Strengths',
+            'plugin'    => 'Super Strengths',
+            'task_slug' => MFSD_SS_SG::TASK,
             'role'   => 'Parent summary',
             'option' => 'mfsd_stevegpt_map_ss_parent_summary',
+            'audience' => 'parent',
             'tokens' => ['parent_name', 'student_name', 'student_age', 'student_self_strengths', 'family_voted_strengths', 'student_sees_parent_strengths', 'word_assoc_context'],
         ];
         $slots[] = [
-            'plugin' => 'Super Strengths',
+            'plugin'    => 'Super Strengths',
+            'task_slug' => MFSD_SS_SG::TASK,
             'role'   => 'Student summary chat',
             'option' => 'mfsd_stevegpt_map_ss_student_summary_chat',
             'tokens' => [],
         ];
         $slots[] = [
-            'plugin' => 'Super Strengths',
+            'plugin'    => 'Super Strengths',
+            'task_slug' => MFSD_SS_SG::TASK,
             'role'   => 'Parent summary chat',
             'option' => 'mfsd_stevegpt_map_ss_parent_summary_chat',
+            'audience' => 'parent',
             'tokens' => [],
         ];
         $slots[] = [
-            'plugin' => 'Super Strengths',
+            'plugin'    => 'Super Strengths',
+            'task_slug' => MFSD_SS_SG::TASK,
             'role'   => 'Demo picker',
             'option' => 'mfsd_stevegpt_map_ss_demo_picker',
             'tokens' => ['student_name', 'student_age', 'student_self_strengths', 'strengths_library', 'lens_agreements', 'lens_differences_count', 'lens_differences', 'lens_summary', 'word_assoc_top'],
         ];
         $slots[] = [
-            'plugin' => 'Super Strengths',
+            'plugin'    => 'Super Strengths',
+            'task_slug' => MFSD_SS_SG::TASK,
             'role'   => 'Demo summary',
             'option' => 'mfsd_stevegpt_map_ss_demo_summary',
             'tokens' => ['student_name', 'student_age', 'student_self_strengths', 'pick_1_text', 'pick_1_source', 'pick_1_rationale', 'pick_2_text', 'pick_2_source', 'pick_2_rationale', 'pick_3_text', 'pick_3_source', 'pick_3_rationale', 'pick_4_text', 'pick_4_source', 'pick_4_rationale', 'pick_5_text', 'pick_5_source', 'pick_5_rationale', 'shared_strengths', 'hidden_strengths', 'pairs_matched', 'total_pairs'],
         ];
         $slots[] = [
-            'plugin' => 'Super Strengths',
+            'plugin'    => 'Super Strengths',
+            'task_slug' => MFSD_SS_SG::TASK,
             'role'   => 'Demo chat',
             'option' => 'mfsd_stevegpt_map_ss_demo_chat',
             'tokens' => [],
@@ -252,6 +291,13 @@ final class MFSD_Super_Strengths {
 }
 
 MFSD_Super_Strengths::instance();
+
+/* 6.0.0 (#19): Steve's prompts read the other Week 1 tasks through the Content service. A warning only (as 24l). */
+add_action('admin_notices', function () {
+    if (function_exists('mfsd_content_result') || !current_user_can('activate_plugins')) return;
+    echo '<div class="notice notice-error"><p><strong>Super Strengths needs MFSD Content 1.2.0 or later, active.</strong> '
+        . 'Until then Steve\'s prompts get no Solution Lens or Word Association results and use the stored age.</p></div>';
+});
 
 /**
  * 5.7.0: a child's Super Strengths results, for other tasks and SteveGPT Content aware.
@@ -302,9 +348,11 @@ if (!function_exists('mfsd_get_super_strengths')) {
         }
         if (!$student_pid) return null;
 
-        $own = array_values(array_unique(array_filter(array_map('trim', (array) $wpdb->get_col($wpdb->prepare(
+        // 6.0.0 (#19): anything withheld by safeguarding (unreleased moderation) is never shared with another task.
+        $held = class_exists('MFSD_SS_SG') ? MFSD_SS_SG::withheld_texts($user_id) : array();
+        $own = MFSD_SS_Content::without(array_values(array_unique(array_filter(array_map('trim', (array) $wpdb->get_col($wpdb->prepare(
             "SELECT strength_text FROM $smss WHERE game_id = %d AND player_id = %d ORDER BY id ASC", $gid, $student_pid
-        ))), 'strlen')));
+        ))), 'strlen'))), $held);
 
         $family = array();
         $counts = array();
@@ -313,12 +361,12 @@ if (!function_exists('mfsd_get_super_strengths')) {
             foreach ($players as $p) {
                 $pid = (int) $p['id'];
                 if ($pid === $student_pid) continue;
-                $picks = array_values(array_unique(array_filter(array_map('trim', (array) $wpdb->get_col($wpdb->prepare(
+                $picks = MFSD_SS_Content::without(array_values(array_unique(array_filter(array_map('trim', (array) $wpdb->get_col($wpdb->prepare(
                     "SELECT strength_text FROM $smc
                      WHERE game_id = %d AND author_player_id = %d AND target_player_id = %d AND flagged = 0 AND approved = 1
                      ORDER BY id ASC",
                     $gid, $pid, $student_pid
-                ))), 'strlen')));
+                ))), 'strlen'))), $held);
                 if (!$picks) continue;
                 $family[] = array('role' => $roles[$p['role']] ?? 'Family member', 'strengths' => $picks);
                 foreach ($picks as $t) {

@@ -237,7 +237,8 @@ class MFSD_SS_Game {
         if (empty($cards)) return null;
         $list = implode(', ', array_column($cards, 'strength_text'));
 
-        $prompt  = "You are a warm, encouraging coach speaking directly to {$name}, a student aged 11–14.\n\n";
+        // 6.0.0: no persona line in PHP (style guide §2); the age comes from Content aware.
+        $prompt  = "This is for {$name}, a UK student.\n\n";
         $prompt .= "Here are all the Super Strength cards that {$name}'s family wrote for them:\n{$list}\n\n";
         $prompt .= "Write 3–4 sentences that:\n";
         $prompt .= "1. Celebrate the themes you notice.\n";
@@ -245,10 +246,11 @@ class MFSD_SS_Game {
         $prompt .= "3. Suggest one specific way {$name} could lean into a strength this week.\n\n";
         $prompt .= "Rules: Address {$name} as 'you'/'your'. UK English. Warm. Age-appropriate. Start with: **Steve says:**";
 
+        $uid    = get_current_user_id();
         $result = self::steve_task('mfsd_stevegpt_map_ss_game_summary', $prompt, [
             'student_name'   => $name,
             'strengths_list' => $list,
-        ], get_current_user_id());
+        ], $uid, MFSD_SS_SG::ctx('summary', $uid));
 
         return $result !== '' ? $result : null;
     }
@@ -259,19 +261,9 @@ class MFSD_SS_Game {
     // prompt template, the tokens are rendered into it; otherwise the built-in
     // fallback prompt is sent. Returns '' when not configured or on error.
     // =========================================================================
-    public static function steve_task(string $option, string $fallback_prompt, array $tokens, int $user_id): string {
-        $chatbot_id = get_option($option, '');
-        if (!$chatbot_id || !class_exists('SteveGPT_Chatbot')) return '';
-
-        try {
-            $chatbot = SteveGPT_Chatbot::get($chatbot_id);
-            $config  = $chatbot->get_config();
-            $prompt  = !empty($config['prompt_template']) ? $chatbot->render_prompt($tokens) : $fallback_prompt;
-            return (string) $chatbot->query($prompt, $user_id);
-        } catch (\Exception $e) {
-            error_log('[SuperStrengths] SteveGPT task error (' . $option . '): ' . $e->getMessage());
-            return '';
-        }
+    public static function steve_task(string $option, string $fallback_prompt, array $tokens, int $user_id, array $ctx): string {
+        // 6.0.0 (#19): every call carries a safeguarding context (Prompt Layer §3).
+        return MFSD_SS_SG::steve($option, $fallback_prompt, $tokens, $user_id, $ctx);
     }
 
     // =========================================================================
@@ -672,19 +664,8 @@ class MFSD_SS_Game {
     // Finds the student player for this game and calls mfsd_set_task_status.
     // =========================================================================
     public static function notify_task_complete(int $game_id): void {
-        if (!function_exists('mfsd_set_task_status')) return;
-        global $wpdb;
-
-        $pp = $wpdb->prefix . MFSD_SS_DB::TBL_PLAYERS;
-
-        // Find the student player's WP user_id
-        $student_user_id = (int) $wpdb->get_var($wpdb->prepare(
-            "SELECT user_id FROM $pp WHERE game_id = %d AND role = 'student' LIMIT 1",
-            $game_id
-        ));
-
-        if ($student_user_id) {
-            mfsd_set_task_status($student_user_id, 'super_strengths', 'completed');
-        }
+        // 6.0.0 (#19, review S1): does nothing. The task completes only when the student saves the commitment card,
+        // which the old guessing game can't offer (the page only starts memory and demo games; /game/start is never
+        // called). Kept so the three old-game calls still resolve.
     }
 }

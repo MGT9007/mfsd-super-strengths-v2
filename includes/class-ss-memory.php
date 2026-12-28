@@ -119,6 +119,21 @@ class MFSD_SS_Memory {
      * Save (replace) self-strength picks for a player.
      * Idempotent — called on every card selection change before submit.
      */
+    /** 6.0.0 (#19): the player's role ('student', 'parent', …) and WP user, for the safeguarding check. */
+    private static function player_role(int $player_id): string {
+        global $wpdb;
+        return (string) $wpdb->get_var($wpdb->prepare(
+            "SELECT role FROM {$wpdb->prefix}" . MFSD_SS_DB::TBL_SM_PLAYERS . " WHERE id = %d", $player_id
+        ));
+    }
+
+    private static function player_uid(int $player_id): int {
+        global $wpdb;
+        return (int) $wpdb->get_var($wpdb->prepare(
+            "SELECT user_id FROM {$wpdb->prefix}" . MFSD_SS_DB::TBL_SM_PLAYERS . " WHERE id = %d", $player_id
+        ));
+    }
+
     public static function save_self_strengths(int $game_id, int $player_id, array $strengths): array {
         global $wpdb;
         $smss = $wpdb->prefix . MFSD_SS_DB::TBL_SM_SELF_STRENGTHS;
@@ -126,6 +141,7 @@ class MFSD_SS_Memory {
 
         $wpdb->delete($smss, ['game_id' => $game_id, 'player_id' => $player_id]);
 
+        $role  = self::player_role($player_id);
         $saved = 0;
         foreach (array_slice($strengths, 0, self::REQUIRED_SELF) as $s) {
             $text   = sanitize_text_field($s['strength_text'] ?? '');
@@ -135,8 +151,11 @@ class MFSD_SS_Memory {
 
             // Free-text: run through validator; block if invalid, skip flagged (keep the pick)
             if (empty($str_id)) {
-                $vr = MFSD_SS_Validator::validate($text);
-                if ($vr['action'] === 'block') continue;
+                // 6.0.0 (#19, review M1): safeguarding check first, whatever the validator then decides;
+                // blocked text and a moderation word are not kept.
+                $sev = MFSD_SS_SG::check(self::player_uid($player_id), $role, 'Own strength', $text, 'self', 'ss:game' . $game_id);
+                $vr  = MFSD_SS_Validator::validate($text);
+                if (MFSD_SS_Content::card_outcome($vr['action'], $sev) !== 'keep') continue; // blocked or held: not kept
             }
 
             $wpdb->insert($smss, [
@@ -211,6 +230,7 @@ class MFSD_SS_Memory {
             'target_player_id' => $target_id,
         ]);
 
+        $role  = self::player_role($player_id);
         $saved = $flagged = 0;
         foreach (array_slice($strengths, 0, self::REQUIRED_CARDS) as $s) {
             $text   = sanitize_text_field($s['strength_text'] ?? '');
@@ -221,7 +241,9 @@ class MFSD_SS_Memory {
             if (empty($text)) continue;
 
             if ($is_ft) {
-                $vr = MFSD_SS_Validator::validate($text);
+                // 6.0.0 (#19, review M1): safeguarding check first, whatever the validator then decides.
+                $sev = MFSD_SS_SG::check(self::player_uid($player_id), $role, 'Strength card', $text, 'card', 'ss:game' . $game_id);
+                $vr  = MFSD_SS_Validator::validate($text);
                 if ($vr['action'] === 'block') continue;
                 if ($vr['action'] === 'flag') {
                     $flag = 1; $flagged++;
@@ -233,6 +255,9 @@ class MFSD_SS_Memory {
                         'matched_rule'     => $vr['matched'] ?? 'pattern',
                         'status'           => 'pending',
                     ]);
+                } elseif (MFSD_SS_Content::card_outcome($vr['action'], $sev) === 'flag') {
+                    // 6.0.0 (#19): held back (never on the board, never to a parent) until an admin releases it.
+                    $flag = 1; $flagged++;
                 }
             }
 
