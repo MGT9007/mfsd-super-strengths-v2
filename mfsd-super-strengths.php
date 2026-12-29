@@ -2,14 +2,14 @@
 /**
  * Plugin Name: MFSD Super Strengths Cards
  * Description: Family card game — Extended (Phase A+B), Family Short (Phase A), or Memory mode.
- * Version: 6.0.0
+ * Version: 6.1.0
  * Author: MisterT9007
  * Requires Plugins: mfsd-content
  */
 
 if (!defined('ABSPATH')) exit;
 
-define('MFSD_SS_VERSION', '6.0.0');
+define('MFSD_SS_VERSION', '6.1.0');
 define('MFSD_SS_PATH',    plugin_dir_path(__FILE__));
 define('MFSD_SS_URL',     plugin_dir_url(__FILE__));
 
@@ -99,8 +99,12 @@ final class MFSD_Super_Strengths {
             $student_id  = get_current_user_id();
             $viewer_role = get_user_meta($student_id, 'mfsd_role', true) ?: '';
 
-            // Only gate students — parents/teachers/admins always pass through
-            if ($viewer_role === 'student') {
+            // Only gate students — parents/teachers/admins always pass through.
+            // 6.1.0: the WordPress 'student' role counts (spec #27 3.3); the
+            // mfsd_role meta is not written by any MFSD code, so it can't be relied on.
+            $viewer      = get_userdata($student_id);
+            $is_student  = ($viewer && in_array('student', (array) $viewer->roles, true)) || $viewer_role === 'student';
+            if ($is_student) {
                 $status = mfsd_get_task_status($student_id, 'super_strengths');
 
                 if ($status === 'locked') {
