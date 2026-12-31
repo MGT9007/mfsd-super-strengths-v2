@@ -177,7 +177,8 @@ class MFSD_SS_Commitment {
             'kind'   => 'Action',
             'icon'   => '💪',
             'colour' => '#C9A227', // beanbag colour to confirm (Super Strengths gold)
-            'url'    => home_url( '/my-future-self-foundation-course/week-1/super-strengths/' ),
+            // 6.2.0 (#27): from the Task Order, the old address only as a fallback
+            'url'    => function_exists( 'mfsd_get_task_page_url' ) ? mfsd_get_task_page_url( 'super_strengths', '/my-future-self-foundation-course/week-1/super-strengths/' ) : home_url( '/my-future-self-foundation-course/week-1/super-strengths/' ),
         );
         return $sources;
     }
